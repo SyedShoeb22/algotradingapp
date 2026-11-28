@@ -4,12 +4,14 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import { usePolling } from '@/hooks/usePolling'
-import { fetchEvents, fetchStatus, getMode, startEngine, stopEngine } from '@/lib/api'
+import { fetchEvents, fetchStatus, startEngine, stopEngine } from '@/lib/api'
 import { formatClock, formatINR, formatPnl, formatTime, pnlClass } from '@/lib/format'
 import type { EngineStatus } from '@/lib/types'
 import { Pause, Play, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
+import { AddStockCandidate } from '@/components/AddStockCandidate'
+import { CandidateUniverseTable } from '@/components/CandidateUniverseTable'
 
 export default function Overview() {
   const navigate = useNavigate()
@@ -35,7 +37,7 @@ export default function Overview() {
     setBusy(true)
     try {
       if (data?.running) await stopEngine()
-      else await startEngine(true)
+      else await startEngine(false)
       await status.refresh()
       await events.refresh()
     } finally {
@@ -65,13 +67,12 @@ export default function Overview() {
         <Button
           size="sm"
           variant={data?.running ? 'outline' : 'default'}
-          disabled={busy || getMode() === 'demo'}
-          title={getMode() === 'demo' ? 'Start the engine with: python3 -m app.main dashboard' : undefined}
+          disabled={busy}
           onClick={handleStartStop}
           className="ml-auto min-h-10"
         >
           {data?.running ? <Pause className="mr-1.5 h-4 w-4" aria-hidden /> : <Play className="mr-1.5 h-4 w-4" aria-hidden />}
-          {data?.running ? 'Stop engine' : 'Start engine (sim)'}
+          {data?.running ? 'Stop engine' : 'Start engine'}
         </Button>
       </div>
 
@@ -79,24 +80,34 @@ export default function Overview() {
         <StatCard label="Cash" value={formatINR(totals?.cash)} />
         <StatCard label="Invested" value={formatINR(totals?.invested)} />
         <StatCard
-          label="Unrealized P&L"
+          label="Unrealized P&L (Gross)"
           value={formatPnl(totals?.unrealized)}
           tone={totals && totals.unrealized >= 0 ? 'up' : 'down'}
         />
         <StatCard
-          label="Realized P&L"
+          label="Realized P&L (Gross)"
           value={formatPnl(totals?.realized)}
           tone={totals && totals.realized >= 0 ? 'up' : 'down'}
         />
         <StatCard label="Open positions" value={totals?.open ?? 0} />
       </div>
 
+      {/* Add Stock Candidate Section */}
+      <AddStockCandidate onCandidateAdded={() => void status.refresh()} />
+
+      {/* Complete Candidate Universe Table with all 10 required fields */}
+      <CandidateUniverseTable />
+
       <div className="grid gap-6 lg:grid-cols-3">
         <section className="space-y-3 lg:col-span-2" aria-label="Watchlist symbols">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
             Symbols
           </h2>
-          {status.loading && !data ? (
+          {status.error ? (
+            <Card className="border-destructive/40 bg-destructive/10 p-6 text-sm text-destructive">
+              Failed to connect to trading engine: {status.error}
+            </Card>
+          ) : status.loading && !data ? (
             <Card className="p-6 text-sm text-muted-foreground">Loading engine status…</Card>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -136,7 +147,7 @@ export default function Overview() {
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-muted-foreground">Unrealized</dt>
+                          <dt className="text-muted-foreground">Unrealized (Gross)</dt>
                           <dd className={pnlClass(s.position.unrealized_pnl) + ' font-mono tabular'}>
                             {formatPnl(s.position.unrealized_pnl)}
                           </dd>

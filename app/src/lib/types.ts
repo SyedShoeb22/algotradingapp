@@ -193,3 +193,48 @@ export interface PopularStock {
   sector: string
   anchor: number
 }
+
+export interface CandidateItem {
+  symbol: string
+  name: string
+  token: string
+  exchange: string
+  series: string
+  live_subscription: 'Connected' | 'Disconnected'
+  ltp: number | null
+  last_tick_at: string | null
+  candle_status: {
+    start: string | null
+    age_minutes: number | null
+    tick_count: number
+    source: string | null
+  }
+  strategy_signal: 'BUY' | 'SELL' | 'HOLD'
+  paper_eligibility: 'Enabled' | 'Disabled'
+  paper_position: {
+    quantity: number
+    average_price: number | null
+    last_price: number | null
+    unrealized_pnl: number
+  } | null
+  has_position: boolean
+  paper_pnl: {
+    realized: number
+    unrealized: number
+    gross_total: number
+    label: string
+  }
+  last_evaluation: {
+    status: string
+    timestamp: string | null
+  }
+}
+
+export interface CandidateUniverseResponse {
+  status: string
+  total_candidates: number
+  total_realized_pnl: number
+  total_unrealized_pnl: number
+  total_gross_pnl: number
+  candidates: CandidateItem[]
+}

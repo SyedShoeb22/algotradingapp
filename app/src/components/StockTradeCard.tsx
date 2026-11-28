@@ -272,7 +272,7 @@ export function StockTradeCard({ initialSymbol = 'TCS', onTradeExecuted }: Stock
                       <p className="font-mono font-medium">{formatINR(quote.position.average_price ?? 0)}</p>
                     </div>
                     <div>
-                      <span className="text-[11px] text-muted-foreground">Unrealized P&L:</span>
+                      <span className="text-[11px] text-muted-foreground">Unrealized P&L (Gross):</span>
                       <p className={`font-mono font-semibold ${pnlClass(quote.position.unrealized_pnl)}`}>
                         {formatPnl(quote.position.unrealized_pnl)}
                       </p>

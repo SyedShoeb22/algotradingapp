@@ -14,6 +14,7 @@ Design notes
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -71,6 +72,7 @@ class Candle(Base):
     close = Column(Float, nullable=False)
     tick_count = Column(Integer, default=0, nullable=False)
     volume = Column(Integer, nullable=False, default=0)
+    source = Column(String(20), nullable=False, default="legacy", server_default="legacy")
 
 
 # ------------------------------------------------------------------
@@ -187,3 +189,25 @@ class SystemEvent(Base):
     source = Column(String(50), nullable=False, index=True)
     message = Column(String(500), nullable=False)
     created_at = Column(DateTime, default=utcnow, nullable=False, index=True)
+
+
+# ------------------------------------------------------------------
+# Dynamically added candidate stocks
+# ------------------------------------------------------------------
+class DynamicCandidate(Base):
+    """Dynamic candidate stocks added via dashboard for live data + paper trading."""
+
+    __tablename__ = "dynamic_candidates"
+
+    symbol = Column(String(50), primary_key=True)
+    name = Column(String(100), nullable=False)
+    token = Column(String(50), nullable=False)
+    exchange = Column(String(20), default="NSE", nullable=False)
+    series = Column(String(10), default="EQ", nullable=False)
+    lot_size = Column(Integer, default=1, nullable=False)
+    tick_size = Column(Float, default=0.05, nullable=False)
+    approved = Column(Boolean, default=True, nullable=False)
+    execution_enabled = Column(Boolean, default=True, nullable=False)
+    collection_enabled = Column(Boolean, default=True, nullable=False)
+    status = Column(String(50), default="ACTIVE", nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)

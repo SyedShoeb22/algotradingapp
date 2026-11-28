@@ -101,3 +101,5 @@ COLLECTOR_RESTART_SECONDS = 5    # delay before restarting a dead collector
 TICK_FLUSH_SECONDS = 1.0         # tick batch flush interval
 TICK_FLUSH_BATCH = 50            # tick batch size before forced flush
 WEBSOCKET_RETRY_MAX = 10         # reconnect attempts (exponential backoff)
+MAX_TICK_STALE_SECONDS = 60.0    # maximum age before connection considered stale (not live)
+ANGEL_ONE_WS_LOCK_PATH = "/home/ubuntu/.algotrading_locks/angel_one_ws.lock"

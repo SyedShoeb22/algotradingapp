@@ -5,36 +5,35 @@ from sqlalchemy import text
 
 from app.core.database import engine
 
-CANDLE_QUERY = text(
-    """
-    SELECT candle_start, open, high, low, close, volume
-    FROM candles
-    WHERE symbol = :symbol AND interval = :interval
-      AND candle_start >= :since
-    ORDER BY candle_start ASC
-    """
-)
+CANDLE_QUERY = """SELECT candle_start, open, high, low, close, volume, source FROM candles WHERE symbol=:symbol AND interval=:interval AND candle_start>=:since AND source IN ({sources}) ORDER BY candle_start ASC"""
 
 
 def load_candles(
     symbol: str,
     interval: str = "5min",
     days: int = 30,
+    sources: tuple[str, ...] = ("historical", "live"),
 ) -> pd.DataFrame:
-    """Load candles for any symbol from SQLite."""
+    """Load only candles from explicitly permitted sources."""
+    allowed = {"historical", "live", "simulated"}
+    selected = tuple(dict.fromkeys(s for s in sources if s in allowed))
+    if not selected:
+        return pd.DataFrame()
 
+    source_params = {f"source_{i}": value for i, value in enumerate(selected)}
+    placeholders = ", ".join(f":source_{i}" for i in range(len(selected)))
+    query = text(CANDLE_QUERY.format(sources=placeholders))
     since = pd.Timestamp.now() - pd.Timedelta(days=days)
 
+    params = {
+        "symbol": symbol,
+        "interval": interval,
+        "since": since.to_pydatetime(),
+        **source_params,
+    }
+
     with engine.connect() as conn:
-        df = pd.read_sql_query(
-            CANDLE_QUERY,
-            conn,
-            params={
-                "symbol": symbol,
-                "interval": interval,
-                "since": since.to_pydatetime(),
-            },
-        )
+        df = pd.read_sql_query(query, conn, params=params)
 
     if df.empty:
         return df

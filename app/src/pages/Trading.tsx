@@ -9,6 +9,7 @@ import { formatINR, formatPnl, formatTime, pnlClass } from '@/lib/format'
 import type { AccountRow, TradeRow } from '@/lib/types'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
+import { AddStockCandidate } from '@/components/AddStockCandidate'
 
 export default function Trading() {
   const [searchParams] = useSearchParams()
@@ -55,17 +56,20 @@ export default function Trading() {
         onTradeExecuted={() => void handleRefresh()}
       />
 
+      {/* Add Stock Candidate */}
+      <AddStockCandidate onCandidateAdded={() => void handleRefresh()} />
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <StatCard label="Total capital" value={formatINR(totals.capital, 0)} />
         <StatCard label="Cash" value={formatINR(totals.cash)} />
         <StatCard label="Invested" value={formatINR(totals.invested)} />
         <StatCard
-          label="Unrealized P&L"
+          label="Unrealized P&L (Gross)"
           value={formatPnl(totals.unrealized)}
           tone={totals.unrealized >= 0 ? 'up' : 'down'}
         />
         <StatCard
-          label="Realized P&L"
+          label="Realized P&L (Gross)"
           value={formatPnl(totals.realized)}
           tone={totals.realized >= 0 ? 'up' : 'down'}
         />
@@ -87,8 +91,8 @@ export default function Trading() {
                 <TableHead className="text-right">Cash</TableHead>
                 <TableHead className="text-right">Invested</TableHead>
                 <TableHead className="hidden sm:table-cell">Position</TableHead>
-                <TableHead className="text-right">Realized P&L</TableHead>
-                <TableHead className="text-right">Unrealized P&L</TableHead>
+                <TableHead className="text-right">Realized P&L (Gross)</TableHead>
+                <TableHead className="text-right">Unrealized P&L (Gross)</TableHead>
                 <TableHead className="text-center">Action</TableHead>
               </TableRow>
             </TableHeader>
@@ -174,7 +178,7 @@ export default function Trading() {
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Price</TableHead>
                 <TableHead className="hidden sm:table-cell text-right">Value</TableHead>
-                <TableHead className="text-right">P&L</TableHead>
+                <TableHead className="text-right">P&L (Gross)</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

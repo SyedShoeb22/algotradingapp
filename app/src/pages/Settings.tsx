@@ -2,7 +2,7 @@ import { StatusPill } from '@/components/StatusPill'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { usePolling } from '@/hooks/usePolling'
-import { fetchConfig, getMode, startEngine, stopEngine } from '@/lib/api'
+import { fetchConfig, startEngine, stopEngine } from '@/lib/api'
 import type { ConfigInfo } from '@/lib/types'
 import { CheckCircle2, KeyRound, Pause, Play, ShieldAlert, XCircle } from 'lucide-react'
 import { useState } from 'react'
@@ -26,7 +26,7 @@ export default function Settings() {
     setBusy(true)
     try {
       if (data?.running) await stopEngine()
-      else await startEngine(true)
+      else await startEngine(false)
       await config.refresh()
     } finally {
       setBusy(false)
@@ -61,8 +61,7 @@ export default function Settings() {
               <Button
                 variant={data?.running ? 'outline' : 'default'}
                 size="sm"
-                disabled={busy || getMode() === 'demo'}
-                title={getMode() === 'demo' ? 'Start the engine with: python3 -m app.main dashboard' : undefined}
+                disabled={busy}
                 onClick={() => void toggleEngine()}
                 className="min-h-10"
               >
@@ -72,7 +71,7 @@ export default function Settings() {
                   </>
                 ) : (
                   <>
-                    <Play className="mr-1.5 h-4 w-4" aria-hidden /> Start (simulation)
+                    <Play className="mr-1.5 h-4 w-4" aria-hidden /> Start
                   </>
                 )}
               </Button>

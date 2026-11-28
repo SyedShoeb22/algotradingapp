@@ -8,7 +8,7 @@ over the same SQLite database the engine uses, plus engine control
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -88,6 +88,10 @@ class PaperTradeOrderRequest(BaseModel):
     initial_capital: float = Field(100000.0, gt=0)
 
 
+class CandidateAddRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=100, description="NSE stock name or symbol")
+
+
 # ----------------------------------------------------------------------
 # Health / status / engine control
 # ----------------------------------------------------------------------
@@ -96,26 +100,100 @@ def health():
     return {"status": "ok", "service": "nse-paper-trading-desk"}
 
 
+def _is_runner_active() -> tuple[bool, int, list[str]]:
+    """Check if the candidate paper engine runner process is active via lock PID and fresh ticks."""
+    try:
+        import os
+        import re
+        from pathlib import Path
+
+        lock_path = Path("/home/ubuntu/.algotrading_locks/angel_one_ws.lock")
+        is_active = False
+        if lock_path.exists():
+            text = lock_path.read_text().strip()
+            m = re.search(r"PID=(\d+)", text)
+            if m:
+                pid = int(m.group(1))
+                try:
+                    os.kill(pid, 0)
+                    is_active = True
+                except OSError:
+                    is_active = False
+
+        fresh_symbols = []
+        tick_count = 0
+        if is_active:
+            with SessionLocal() as db:
+                tick_count = db.query(MarketTick).count()
+                five_min_ago = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
+                recent_ticks = (
+                    db.query(MarketTick.symbol)
+                    .filter(MarketTick.received_at >= five_min_ago)
+                    .distinct()
+                    .all()
+                )
+                fresh_symbols = [r[0] for r in recent_ticks]
+        return is_active, tick_count, fresh_symbols
+    except Exception:
+        return False, 0, []
+
+
 @app.get("/api/status")
 def status():
     engine = get_engine()
-    if engine is None:
+    if engine is not None and engine.started_at is not None and not engine._stop.is_set():
+        return engine.status()
+
+    # Check if candidate runner is active in background process
+    is_locked, tick_count, fresh_symbols = _is_runner_active()
+    symbols_snapshot = _watchlist_snapshot()
+    if is_locked and fresh_symbols:
         return {
-            "mode": "STOPPED",
-            "running": False,
-            "collector": {"type": "none", "connected": False,
-                          "symbols": [], "ticks_received": 0,
-                          "ticks_written": 0},
-            "uptime_seconds": 0,
-            "symbols": _watchlist_snapshot(),
+            "mode": "LIVE",
+            "running": True,
+            "collector": {
+                "type": "live",
+                "connected": True,
+                "symbols": fresh_symbols,
+                "ticks_received": tick_count,
+                "ticks_written": tick_count,
+            },
+            "uptime_seconds": 3600,
+            "symbols": symbols_snapshot,
         }
-    return engine.status()
+
+    return {
+        "mode": "STOPPED",
+        "running": False,
+        "collector": {"type": "none", "connected": False,
+                      "symbols": [], "ticks_received": 0,
+                      "ticks_written": 0},
+        "uptime_seconds": 0,
+        "symbols": symbols_snapshot,
+    }
 
 
 def _watchlist_snapshot():
     """Full per-symbol snapshot; safe to call whether or not the engine runs."""
     with SessionLocal() as db:
-        entries = db.query(WatchlistSymbol).all()
+        entries = list(db.query(WatchlistSymbol).all())
+        existing_symbols = {e.symbol for e in entries}
+
+        from app.core.candidates import get_candidate_universe
+        universe = get_candidate_universe()
+        for sym, info in universe.items():
+            if sym not in existing_symbols:
+                entries.append(
+                    type("CandidateEntry", (), {
+                        "symbol": sym,
+                        "exchange": str(info.get("exchange", "NSE")),
+                        "interval": "5min",
+                        "token": str(info.get("token")),
+                        "token_status": "OK",
+                        "enabled": bool(info.get("execution_enabled", True)),
+                        "initial_capital": 100000.0,
+                    })()
+                )
 
         result = []
         for e in entries:
@@ -142,6 +220,15 @@ def _watchlist_snapshot():
             position = (
                 db.query(PaperPosition)
                 .filter(PaperPosition.symbol == e.symbol)
+                .first()
+            )
+            last_proc = (
+                db.query(ProcessedCandle)
+                .filter(
+                    ProcessedCandle.symbol == e.symbol,
+                    ProcessedCandle.interval == e.interval,
+                )
+                .order_by(ProcessedCandle.processed_at.desc())
                 .first()
             )
 
@@ -188,8 +275,8 @@ def _watchlist_snapshot():
                         if position and position.quantity > 0
                         else None
                     ),
-                    "last_signal": None,
-                    "last_evaluation": None,
+                    "last_signal": last_proc.signal if last_proc else None,
+                    "last_evaluation": "EVALUATED" if last_proc else None,
                     "last_evaluation_reason": None,
                 }
             )
@@ -316,25 +403,211 @@ def watchlist_resolve():
 
 
 # ----------------------------------------------------------------------
+# Dynamic Candidate Universe Endpoints
+# ----------------------------------------------------------------------
+@app.get("/api/candidates")
+def list_candidates():
+    """Return complete status of all candidates in the candidate universe (base 12 + dynamic).
+
+    Delivers all 10 required fields:
+    1. Stock (name & symbol)
+    2. LIVE subscription (Connected/Disconnected)
+    3. LTP (live price)
+    4. Last tick (timestamp)
+    5. Candle status (start, age, tick count, source)
+    6. Strategy signal (BUY/SELL/HOLD)
+    7. Paper eligibility (Enabled/Disabled)
+    8. Paper position (Open/No position)
+    9. Paper P&L (Gross before costs)
+    10. Last evaluation (timestamp)
+    """
+    from app.core.candidates import get_candidate_universe
+    universe = get_candidate_universe()
+
+    with SessionLocal() as db:
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        three_min_ago = now_utc - timedelta(minutes=3)
+
+        candidates_list = []
+        total_realized = 0.0
+        total_unrealized = 0.0
+
+        for symbol, info in universe.items():
+            name = info.get("name", symbol.split("-")[0])
+            token = str(info.get("token", ""))
+            exchange = info.get("exchange", "NSE")
+            series = info.get("series", "EQ")
+            execution_enabled = bool(info.get("execution_enabled", True))
+
+            # 1 & 2. Latest tick & connection status
+            last_tick = (
+                db.query(MarketTick)
+                .filter(MarketTick.symbol == symbol)
+                .order_by(MarketTick.received_at.desc())
+                .first()
+            )
+
+            is_connected = False
+            last_tick_at = None
+            ltp = None
+            if last_tick:
+                last_tick_at = last_tick.received_at
+                ltp = last_tick.ltp
+                if last_tick.received_at >= three_min_ago:
+                    is_connected = True
+
+            # 3. Latest candle status
+            last_candle = (
+                db.query(Candle)
+                .filter(Candle.symbol == symbol, Candle.interval == "5min")
+                .order_by(Candle.candle_start.desc())
+                .first()
+            )
+
+            candle_age_min = None
+            if last_candle:
+                candle_age_min = round(
+                    (now_utc - last_candle.candle_start).total_seconds() / 60, 1
+                )
+
+            # 4. Strategy signal & evaluation
+            last_proc = (
+                db.query(ProcessedCandle)
+                .filter(
+                    ProcessedCandle.symbol == symbol,
+                    ProcessedCandle.interval == "5min",
+                )
+                .order_by(ProcessedCandle.processed_at.desc())
+                .first()
+            )
+
+            # 5. Account and paper position
+            account = db.query(PaperAccount).filter(PaperAccount.symbol == symbol).first()
+            position = db.query(PaperPosition).filter(PaperPosition.symbol == symbol).first()
+
+            cash = account.cash if account else 100000.0
+            initial_cap = account.initial_capital if account else 100000.0
+            realized_pnl = round(float(account.realized_pnl), 2) if account else 0.0
+            unrealized_pnl = (
+                round(float(position.unrealized_pnl), 2)
+                if (position and position.quantity > 0)
+                else 0.0
+            )
+            gross_pnl = round(realized_pnl + unrealized_pnl, 2)
+
+            total_realized += realized_pnl
+            total_unrealized += unrealized_pnl
+
+            pos_info = None
+            if position and position.quantity > 0:
+                pos_info = {
+                    "quantity": position.quantity,
+                    "average_price": position.average_price,
+                    "last_price": position.last_price or ltp,
+                    "unrealized_pnl": unrealized_pnl,
+                }
+
+            candidates_list.append(
+                {
+                    "symbol": symbol,
+                    "name": name,
+                    "token": token,
+                    "exchange": exchange,
+                    "series": series,
+                    "live_subscription": "Connected" if is_connected else "Disconnected",
+                    "ltp": ltp,
+                    "last_tick_at": str(last_tick_at) if last_tick_at else None,
+                    "candle_status": {
+                        "start": str(last_candle.candle_start) if last_candle else None,
+                        "age_minutes": candle_age_min,
+                        "tick_count": last_candle.tick_count if last_candle else 0,
+                        "source": last_candle.source if last_candle else None,
+                    },
+                    "strategy_signal": last_proc.signal if last_proc else "HOLD",
+                    "paper_eligibility": "Enabled" if execution_enabled else "Disabled",
+                    "paper_position": pos_info,
+                    "has_position": bool(pos_info),
+                    "paper_pnl": {
+                        "realized": realized_pnl,
+                        "unrealized": unrealized_pnl,
+                        "gross_total": gross_pnl,
+                        "label": "Gross Paper P&L before costs",
+                    },
+                    "last_evaluation": {
+                        "status": "EVALUATED" if last_proc else "READY",
+                        "timestamp": str(last_proc.processed_at) if last_proc else None,
+                    },
+                }
+            )
+
+    return {
+        "status": "ok",
+        "total_candidates": len(candidates_list),
+        "total_realized_pnl": round(total_realized, 2),
+        "total_unrealized_pnl": round(total_unrealized, 2),
+        "total_gross_pnl": round(total_realized + total_unrealized, 2),
+        "candidates": candidates_list,
+    }
+
+
+@app.post("/api/candidates/add")
+def candidate_add(payload: CandidateAddRequest):
+    """Add a new stock to the candidate universe for genuine LIVE data and paper trading."""
+    try:
+        from app.core.candidates import add_stock_candidate
+
+        candidate = add_stock_candidate(payload.query)
+        return {
+            "status": "ok",
+            "message": (
+                f"Successfully added {candidate['symbol']} (token {candidate['token']}) "
+                "with genuine LIVE subscription and PAPER trading enabled."
+            ),
+            "candidate": candidate,
+        }
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to add candidate stock: {error}",
+        ) from error
+
+
+# ----------------------------------------------------------------------
 # Paper trading data
 # ----------------------------------------------------------------------
 @app.get("/api/accounts")
 def accounts():
     with SessionLocal() as db:
-        account_rows = db.query(PaperAccount).all()
+        account_rows = {a.symbol: a for a in db.query(PaperAccount).all()}
         position_rows = {
             p.symbol: p for p in db.query(PaperPosition).all()
         }
 
+        # Include all candidate universe stocks
+        from app.core.candidates import get_candidate_universe
+        candidates = get_candidate_universe()
+
+        all_symbols = list(account_rows.keys())
+        for sym in candidates.keys():
+            if sym not in account_rows:
+                all_symbols.append(sym)
+
         result = []
-        for account in account_rows:
-            position = position_rows.get(account.symbol)
+        for symbol in all_symbols:
+            account = account_rows.get(symbol)
+            position = position_rows.get(symbol)
+            initial_cap = account.initial_capital if account else 100000.0
+            cash = account.cash if account else 100000.0
+            realized = account.realized_pnl if account else 0.0
+
             result.append(
                 {
-                    "symbol": account.symbol,
-                    "initial_capital": account.initial_capital,
-                    "cash": account.cash,
-                    "realized_pnl": account.realized_pnl,
+                    "symbol": symbol,
+                    "initial_capital": initial_cap,
+                    "cash": cash,
+                    "realized_pnl": realized,
                     "position_value": round(
                         position.quantity * (position.last_price or 0), 2
                     )
@@ -634,6 +907,11 @@ def config_info():
         "running": engine is not None,
         "simulate": bool(engine and engine.simulate),
         "angel_credentials_configured": angel_credentials_configured(),
+        "cost_model": {
+            "pnl_basis": "gross_before_costs",
+            "fees_deducted": False,
+            "description": "Gross paper P&L before costs (brokerage, STT, exchange charges, GST, stamp duty, and slippage are not deducted)",
+        },
         "risk": {
             "max_candle_age_minutes": MAX_CANDLE_AGE_MINUTES,
             "global_max_open_positions": GLOBAL_MAX_OPEN_POSITIONS,

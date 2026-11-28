@@ -1,6 +1,6 @@
 import { Activity, CandlestickChart, FlaskConical, LayoutDashboard, ListChecks, Settings } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
-import { DemoBanner } from './DemoBanner'
+import { ConnectionBanner } from './ConnectionBanner'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
@@ -62,7 +62,7 @@ export function AppLayout() {
         </span>
         <p className="font-mono text-[13px] font-semibold tracking-wide lg:hidden">NSE PAPER DESK</p>
         <div className="ml-auto">
-          <DemoBanner />
+          <ConnectionBanner />
         </div>
       </header>
 

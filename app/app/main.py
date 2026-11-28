@@ -49,12 +49,22 @@ def cmd_resolve(_args):
 
 def cmd_import_history(args):
     from app.broker.angel_one import connect_angel_one
-    from app.broker.historical import import_historical_candles
-    from app.core import watchlist as watchlist_service
-
-    watchlist_service.seed_default_watchlist()
+    from app.broker.historical import import_historical_candles, import_candidate_history
 
     session = connect_angel_one()
+
+    if getattr(args, "candidates", False):
+        print(f"Importing historical candles for candidate universe ({args.days}d)...")
+        results = import_candidate_history(
+            session["smart_api"],
+            days=args.days,
+        )
+        total = sum(results.values())
+        print(f"Candidate historical import complete. Total candles: {total}")
+        return
+
+    from app.core import watchlist as watchlist_service
+    watchlist_service.seed_default_watchlist()
 
     symbols = [args.symbol] if args.symbol else None
 
@@ -120,9 +130,9 @@ def cmd_backtest(args):
 def cmd_run(args):
     from app.paper.runner import start_engine
 
-    engine = start_engine(simulate=args.simulate)
+    engine = start_engine(simulate=args.simulate, use_candidates=args.candidates)
     print("=" * 55)
-    print(f"ENGINE RUNNING  ({engine.mode} mode)")
+    print(f"ENGINE RUNNING  ({engine.mode} mode, candidates={args.candidates})")
     print("Press Ctrl+C to stop. Real order execution: DISABLED")
     print("=" * 55)
 
@@ -154,11 +164,12 @@ def cmd_dashboard(args):
 
     initialize_database()
 
-    if not args.no_engine:
-        engine = start_engine(simulate=args.simulate)
-        print(f"Engine started in {engine.mode} mode.")
+    # Safety default: do not automatically start engine on dashboard restart
+    if args.start_engine:
+        engine = start_engine(simulate=args.simulate, use_candidates=args.candidates)
+        print(f"Engine started in {engine.mode} mode (candidates={args.candidates}).")
     else:
-        print("Engine not started (--no-engine). Dashboard in read-only mode.")
+        print("Engine not started (standby mode). Dashboard running in read-only / monitor mode.")
 
     print(f"Dashboard: http://{args.host}:{args.port}")
     print("Real order execution: DISABLED")
@@ -169,6 +180,12 @@ def cmd_dashboard(args):
         port=args.port,
         log_level="info",
     )
+
+
+def cmd_collector(args):
+    from scripts.run_collector_only import run_collector
+
+    sys.exit(run_collector(duration=args.duration, use_candidates=args.candidates))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -190,8 +207,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Import historical candles from Angel One")
     p.add_argument("--symbol", "-s", default=None,
                    help="Only this symbol (default: whole watchlist)")
-    p.add_argument("--days", "-d", type=int, default=5,
+    p.add_argument("--days", "-d", type=int, default=15,
                    help="How many days of history (max 100 per request)")
+    p.add_argument("--candidates", action="store_true", default=False,
+                   help="Import historical candles for the 12 candidate stocks")
 
     p = sub.add_parser("backtest", help="Walk-forward backtest on stored candles")
     p.add_argument("--symbol", "-s", required=True)
@@ -204,6 +223,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run", help="Run the engine headless (Ctrl+C to stop)")
     p.add_argument("--simulate", action="store_true",
                    help="Use the built-in simulated market feed")
+    p.add_argument("--candidates", action="store_true", default=False,
+                   help="Run engine for candidate universe (12 stocks)")
 
     p = sub.add_parser("dashboard",
                        help="Run engine + API + web dashboard")
@@ -211,8 +232,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", "-p", type=int, default=8000)
     p.add_argument("--simulate", action="store_true",
                    help="Use the built-in simulated market feed")
-    p.add_argument("--no-engine", action="store_true",
-                   help="Serve the dashboard without starting the engine")
+    p.add_argument("--start-engine", action="store_true", default=False,
+                   help="Explicitly start the trading engine along with the dashboard")
+    p.add_argument("--no-engine", action="store_true", default=True,
+                   help="Serve the dashboard without starting the engine (default)")
+    p.add_argument("--candidates", action="store_true", default=False,
+                   help="Use candidate universe for engine if started")
+
+    p = sub.add_parser(
+        "collector",
+        help="Run standalone market data collector and candle builder (NO TRADING)",
+    )
+    p.add_argument(
+        "--duration", "-d", type=float, default=None,
+        help="Run duration in seconds before automatic clean shutdown",
+    )
+    p.add_argument(
+        "--candidates", action="store_true", default=False,
+        help="Collect live market data for the 12 approved candidate stocks (isolated from DB watchlist)",
+    )
 
     return parser
 
@@ -229,6 +267,7 @@ def main(argv=None):
         "backtest": cmd_backtest,
         "run": cmd_run,
         "dashboard": cmd_dashboard,
+        "collector": cmd_collector,
     }
 
     handlers[args.command](args)
