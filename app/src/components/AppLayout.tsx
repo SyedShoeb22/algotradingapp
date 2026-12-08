@@ -1,4 +1,4 @@
-import { Activity, CandlestickChart, FlaskConical, LayoutDashboard, ListChecks, Settings } from 'lucide-react'
+import { Activity, CandlestickChart, Eye, FlaskConical, LayoutDashboard, ListChecks, Settings, Zap } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { ConnectionBanner } from './ConnectionBanner'
 
@@ -6,7 +6,9 @@ const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
   { to: '/watchlist', label: 'Watchlist', labelMobile: 'Stocks', icon: ListChecks },
   { to: '/trading', label: 'Paper Trading', labelMobile: 'Trading', icon: Activity },
+  { to: '/intraday', label: 'Intraday Trading', labelMobile: 'Intraday', icon: Zap },
   { to: '/charts', label: 'Charts', icon: CandlestickChart },
+  { to: '/observer', label: 'Signal Observer', labelMobile: 'Observer', icon: Eye },
   { to: '/backtest', label: 'Backtest', labelMobile: 'Test', icon: FlaskConical },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]
@@ -75,7 +77,7 @@ export function AppLayout() {
         className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-border bg-sidebar-background/95 backdrop-blur lg:hidden"
         aria-label="Primary mobile"
       >
-        <div className="grid grid-cols-6">
+        <div className="grid grid-cols-8">
           {NAV_ITEMS.map(({ to, label, labelMobile, icon: Icon }) => (
             <NavLink
               key={to}
@@ -87,7 +89,7 @@ export function AppLayout() {
                 }`
               }
             >
-              <Icon className="h-5 w-5" aria-hidden />
+              <Icon className="h-4 w-4" aria-hidden />
               {labelMobile ?? label}
             </NavLink>
           ))}

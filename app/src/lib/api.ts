@@ -8,7 +8,9 @@ import type {
   CandidateItem,
   CandidateUniverseResponse,
   CandleRow,
+  CleanupResult,
   ConfigInfo,
+  DatabaseMonitoringStats,
   EngineStatus,
   EventRow,
   IndicatorRow,
@@ -19,6 +21,12 @@ import type {
   StockQuote,
   TradeRow,
   WatchlistEntry,
+  IntradayStatusResponse,
+  IntradayScannerItem,
+  IntradayPositionItem,
+  IntradayTradeItem,
+  IntradayEventItem,
+  IntradayCostsBreakdown,
 } from './types'
 
 let lastApiError: string | null = null
@@ -291,4 +299,106 @@ export async function addCandidate(query: string): Promise<{
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query }),
   })
+}
+
+// ---------------------------------------------------------------------
+// Database Monitoring & Retention Endpoints
+// ---------------------------------------------------------------------
+
+export async function fetchDatabaseMonitoring(): Promise<DatabaseMonitoringStats> {
+  return await apiFetch<DatabaseMonitoringStats>('/api/database/monitoring')
+}
+
+export async function triggerRetentionCleanup(retentionDays: number = 7): Promise<CleanupResult> {
+  return await apiFetch<CleanupResult>('/api/database/cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ retention_days: retentionDays }),
+  })
+}
+
+// ---------------------------------------------------------------------
+// Dedicated Intraday Paper Trading Endpoints
+// ---------------------------------------------------------------------
+
+export async function fetchIntradayStatus(): Promise<IntradayStatusResponse> {
+  return await apiFetch<IntradayStatusResponse>('/api/intraday/status')
+}
+
+export async function fetchIntradayScanner(): Promise<IntradayScannerItem[]> {
+  return await apiFetch<IntradayScannerItem[]>('/api/intraday/scanner')
+}
+
+export async function fetchIntradayPositions(): Promise<IntradayPositionItem[]> {
+  return await apiFetch<IntradayPositionItem[]>('/api/intraday/positions')
+}
+
+export async function fetchIntradayTrades(limit: number = 50): Promise<IntradayTradeItem[]> {
+  return await apiFetch<IntradayTradeItem[]>(`/api/intraday/trades?limit=${limit}`)
+}
+
+export async function fetchIntradayEvents(limit: number = 50): Promise<IntradayEventItem[]> {
+  return await apiFetch<IntradayEventItem[]>(`/api/intraday/events?limit=${limit}`)
+}
+
+export async function startIntradayEngine(): Promise<{ status: string; started_at?: string; message?: string }> {
+  return await apiFetch('/api/intraday/start', { method: 'POST' })
+}
+
+export async function stopIntradayEngine(): Promise<{ status: string; stopped_at?: string; message?: string }> {
+  return await apiFetch('/api/intraday/stop', { method: 'POST' })
+}
+
+export async function squareOffIntraday(symbol?: string): Promise<{ status: string; closed_positions?: any[]; message?: string }> {
+  return await apiFetch('/api/intraday/squareoff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol: symbol || null }),
+  })
+}
+
+export async function calculateIntradayCostsApi(
+  buyPrice: number,
+  sellPrice: number,
+  quantity: number,
+  slippagePct: number = 0.0002
+): Promise<IntradayCostsBreakdown> {
+  const params = new URLSearchParams({
+    buy_price: buyPrice.toString(),
+    sell_price: sellPrice.toString(),
+    quantity: quantity.toString(),
+    slippage_pct: slippagePct.toString(),
+  })
+  return await apiFetch<IntradayCostsBreakdown>(`/api/intraday/costs/calculator?${params.toString()}`)
+}
+
+
+
+// ---------------------------------------------------------------------
+// Isolated Research Signal Observer Endpoints (Read-Only)
+// ---------------------------------------------------------------------
+
+export async function fetchObserverStatus(): Promise<import('./types').ResearchObserverStatus> {
+  return await apiFetch('/api/research/observer/status')
+}
+
+export async function fetchObserverSignals(limit: number = 200): Promise<{
+  research_only: boolean
+  count: number
+  signals: import('./types').ResearchObserverSignalItem[]
+}> {
+  return await apiFetch(`/api/research/observer/signals?limit=${limit}`)
+}
+
+export async function fetchObserverMetrics(dateIst?: string): Promise<import('./types').ResearchObserverMetrics> {
+  const q = dateIst ? `?date_ist=${encodeURIComponent(dateIst)}` : ''
+  return await apiFetch(`/api/research/observer/metrics${q}`)
+}
+
+export async function fetchObserverEvents(limit: number = 50): Promise<{
+  research_only: boolean
+  count: number
+  events: import('./types').ResearchObserverEventItem[]
+}> {
+  return await apiFetch(`/api/research/observer/events?limit=${limit}`)
 }

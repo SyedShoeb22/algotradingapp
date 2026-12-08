@@ -100,8 +100,31 @@ def health():
     return {"status": "ok", "service": "nse-paper-trading-desk"}
 
 
-def _is_runner_active() -> tuple[bool, int, list[str]]:
-    """Check if the candidate paper engine runner process is active via lock PID and fresh ticks."""
+@app.on_event("startup")
+def on_startup():
+    try:
+        from app.data.retention import get_retention_scheduler
+        scheduler = get_retention_scheduler()
+        scheduler.start()
+    except Exception as exc:
+        logger.error(f"Failed to start retention scheduler on startup: {exc}")
+
+
+@app.on_event("shutdown")
+def on_shutdown():
+    try:
+        from app.data.retention import get_retention_scheduler
+        scheduler = get_retention_scheduler()
+        scheduler.stop()
+    except Exception:
+        pass
+
+
+def _is_runner_active() -> tuple[bool, int, list[str], int]:
+    """Check if the candidate paper engine runner process is active via lock PID and fresh ticks.
+    
+    Returns (is_active, tick_count, fresh_symbols, uptime_seconds).
+    """
     try:
         import os
         import re
@@ -109,6 +132,7 @@ def _is_runner_active() -> tuple[bool, int, list[str]]:
 
         lock_path = Path("/home/ubuntu/.algotrading_locks/angel_one_ws.lock")
         is_active = False
+        runner_pid = None
         if lock_path.exists():
             text = lock_path.read_text().strip()
             m = re.search(r"PID=(\d+)", text)
@@ -117,12 +141,28 @@ def _is_runner_active() -> tuple[bool, int, list[str]]:
                 try:
                     os.kill(pid, 0)
                     is_active = True
+                    runner_pid = pid
                 except OSError:
                     is_active = False
 
         fresh_symbols = []
         tick_count = 0
+        uptime_seconds = 0
         if is_active:
+            if runner_pid:
+                try:
+                    stat_file = f"/proc/{runner_pid}/stat"
+                    if os.path.exists(stat_file):
+                        with open(stat_file) as f:
+                            fields = f.read().split()
+                        start_ticks = int(fields[21])
+                        ticks_per_sec = os.sysconf(os.sysconf_names['SC_CLK_TCK'])
+                        with open('/proc/uptime') as f:
+                            sys_uptime = float(f.read().split()[0])
+                        uptime_seconds = max(0, int(sys_uptime - (start_ticks / ticks_per_sec)))
+                except Exception:
+                    uptime_seconds = 3600
+
             with SessionLocal() as db:
                 tick_count = db.query(MarketTick).count()
                 five_min_ago = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
@@ -133,9 +173,9 @@ def _is_runner_active() -> tuple[bool, int, list[str]]:
                     .all()
                 )
                 fresh_symbols = [r[0] for r in recent_ticks]
-        return is_active, tick_count, fresh_symbols
+        return is_active, tick_count, fresh_symbols, uptime_seconds
     except Exception:
-        return False, 0, []
+        return False, 0, [], 0
 
 
 @app.get("/api/status")
@@ -145,29 +185,38 @@ def status():
         return engine.status()
 
     # Check if candidate runner is active in background process
-    is_locked, tick_count, fresh_symbols = _is_runner_active()
+    is_active, tick_count, fresh_symbols, uptime_sec = _is_runner_active()
     symbols_snapshot = _watchlist_snapshot()
-    if is_locked and fresh_symbols:
+    if is_active:
+        is_fresh = bool(fresh_symbols)
         return {
             "mode": "LIVE",
             "running": True,
             "collector": {
                 "type": "live",
                 "connected": True,
-                "symbols": fresh_symbols,
+                "status": "LIVE_CONNECTED" if is_fresh else "STALE",
+                "market_session": "OPEN" if is_fresh else "CLOSED / WEEKEND",
+                "symbols": fresh_symbols if is_fresh else [s["symbol"] for s in symbols_snapshot],
                 "ticks_received": tick_count,
                 "ticks_written": tick_count,
             },
-            "uptime_seconds": 3600,
+            "uptime_seconds": uptime_sec,
             "symbols": symbols_snapshot,
         }
 
     return {
         "mode": "STOPPED",
         "running": False,
-        "collector": {"type": "none", "connected": False,
-                      "symbols": [], "ticks_received": 0,
-                      "ticks_written": 0},
+        "collector": {
+            "type": "none",
+            "connected": False,
+            "status": "DISCONNECTED",
+            "market_session": "OFFLINE",
+            "symbols": [],
+            "ticks_received": 0,
+            "ticks_written": 0,
+        },
         "uptime_seconds": 0,
         "symbols": symbols_snapshot,
     }
@@ -423,6 +472,7 @@ def list_candidates():
     """
     from app.core.candidates import get_candidate_universe
     universe = get_candidate_universe()
+    is_runner_active, _, _, _ = _is_runner_active()
 
     with SessionLocal() as db:
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -455,6 +505,17 @@ def list_candidates():
                 ltp = last_tick.ltp
                 if last_tick.received_at >= three_min_ago:
                     is_connected = True
+
+            # Distinguish LIVE_CONNECTED vs STALE vs DISCONNECTED
+            if is_runner_active:
+                if is_connected:
+                    feed_status = "LIVE_CONNECTED"
+                elif last_tick is not None:
+                    feed_status = "STALE"
+                else:
+                    feed_status = "DISCONNECTED"
+            else:
+                feed_status = "DISCONNECTED"
 
             # 3. Latest candle status
             last_candle = (
@@ -514,7 +575,7 @@ def list_candidates():
                     "token": token,
                     "exchange": exchange,
                     "series": series,
-                    "live_subscription": "Connected" if is_connected else "Disconnected",
+                    "live_subscription": feed_status,
                     "ltp": ltp,
                     "last_tick_at": str(last_tick_at) if last_tick_at else None,
                     "candle_status": {
@@ -918,6 +979,225 @@ def config_info():
         },
         "project_root": str(BASE_DIR),
     }
+
+
+# ----------------------------------------------------------------------
+# Database storage monitoring & retention
+# ----------------------------------------------------------------------
+@app.get("/api/database/monitoring")
+def database_monitoring():
+    """Return database file size, WAL file size, tick counts, timestamps, and cleanup status."""
+    from app.data.retention import get_database_stats
+    return get_database_stats()
+
+
+class CleanupRequest(BaseModel):
+    retention_days: int = Field(7, ge=1, le=365)
+
+
+@app.post("/api/database/cleanup")
+def database_cleanup(payload: Optional[CleanupRequest] = None):
+    """Trigger batched retention cleanup for raw market ticks older than retention_days."""
+    from app.data.retention import cleanup_market_ticks
+    days = payload.retention_days if payload else 7
+    result = cleanup_market_ticks(retention_days=days)
+    return result
+
+
+# ----------------------------------------------------------------------
+# Intraday Paper Trading Endpoints
+# ----------------------------------------------------------------------
+from app.intraday.costs import calculate_intraday_costs, estimate_position_costs
+from app.intraday.eligibility import get_candidate_eligibility_report
+from app.intraday.engine import intraday_engine
+from app.intraday.models import (
+    IntradayEngineEvent,
+    IntradayPosition,
+    IntradayTrade,
+)
+from app.intraday.strategy import (
+    evaluate_intraday_signal,
+    get_latest_live_tick,
+    load_intraday_candles,
+)
+
+
+@app.get("/api/intraday/status")
+def intraday_status():
+    """Return intraday engine running state, virtual capital, risk counters, and summary."""
+    return intraday_engine.get_status()
+
+
+@app.get("/api/intraday/scanner")
+def intraday_scanner():
+    """Return candidate eligibility status, indicators (EMA, VWAP, RSI, Volume), and signal."""
+    report = get_candidate_eligibility_report()
+    results = []
+    with SessionLocal() as db:
+        for item in report:
+            sym = item["symbol"]
+            eval_res = intraday_engine._latest_evaluations.get(sym)
+            if not eval_res:
+                df = load_intraday_candles(sym, interval="5min", days=5)
+                eval_res = evaluate_intraday_signal(db, sym, df)
+                intraday_engine._latest_evaluations[sym] = eval_res
+
+            merged = dict(item)
+            merged.update({
+                "ltp": eval_res.get("ltp"),
+                "tick_age": eval_res.get("tick_age"),
+                "tick_status": eval_res.get("tick_status"),
+                "ema_20": eval_res.get("ema_20"),
+                "ema_50": eval_res.get("ema_50"),
+                "vwap": eval_res.get("vwap"),
+                "rsi": eval_res.get("rsi"),
+                "signal": eval_res.get("signal") if item["eligible"] else "EXCLUDED",
+                "signal_reason": eval_res.get("reason") if item["eligible"] else item["reason"],
+                "stop_loss": eval_res.get("stop_loss"),
+                "target": eval_res.get("target"),
+            })
+            results.append(merged)
+    return results
+
+
+@app.get("/api/intraday/positions")
+def intraday_positions():
+    """Return active open intraday positions with mark-to-market prices and cost estimates."""
+    with SessionLocal() as db:
+        positions = (
+            db.query(IntradayPosition)
+            .filter(IntradayPosition.status == "OPEN", IntradayPosition.quantity > 0)
+            .order_by(IntradayPosition.entry_time.desc())
+            .all()
+        )
+        data = []
+        for p in positions:
+            ltp, _, _ = get_latest_live_tick(db, p.symbol)
+            cur_price = ltp if (ltp and ltp > 0) else p.current_price
+            cost_est = estimate_position_costs(p.entry_price, cur_price, p.quantity)
+            data.append({
+                "id": p.id,
+                "symbol": p.symbol,
+                "side": p.side,
+                "quantity": p.quantity,
+                "entry_price": p.entry_price,
+                "current_price": cur_price,
+                "stop_loss": p.stop_loss,
+                "target": p.target,
+                "allocated_margin": p.allocated_margin,
+                "unrealized_pnl": cost_est["gross_unrealized_pnl"],
+                "estimated_charges": cost_est["estimated_charges"],
+                "net_unrealized_pnl": cost_est["net_unrealized_pnl"],
+                "status": p.status,
+                "entry_time": p.entry_time.isoformat() if p.entry_time else None,
+                "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+            })
+        return data
+
+
+@app.get("/api/intraday/trades")
+def intraday_trades(limit: int = 50):
+    """Return executed intraday paper trades with full Indian cost breakdown."""
+    with SessionLocal() as db:
+        trades = (
+            db.query(IntradayTrade)
+            .order_by(IntradayTrade.executed_at.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": t.id,
+                "symbol": t.symbol,
+                "side": t.side,
+                "quantity": t.quantity,
+                "entry_price": t.entry_price,
+                "exit_price": t.exit_price,
+                "price": t.price,
+                "trade_value": t.trade_value,
+                "gross_pnl": t.gross_pnl,
+                "brokerage": t.brokerage,
+                "stt": t.stt,
+                "exchange_charges": t.exchange_charges,
+                "gst": t.gst,
+                "sebi_charges": t.sebi_charges,
+                "stamp_duty": t.stamp_duty,
+                "slippage_cost": t.slippage_cost,
+                "total_charges": t.total_charges,
+                "net_pnl": t.net_pnl,
+                "exit_reason": t.exit_reason,
+                "strategy": t.strategy,
+                "status": t.status,
+                "executed_at": t.executed_at.isoformat() if t.executed_at else None,
+            }
+            for t in trades
+        ]
+
+
+@app.get("/api/intraday/events")
+def intraday_events(limit: int = 50):
+    """Return recent events from intraday_engine_events."""
+    with SessionLocal() as db:
+        events = (
+            db.query(IntradayEngineEvent)
+            .order_by(IntradayEngineEvent.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": e.id,
+                "level": e.level,
+                "source": e.source,
+                "message": e.message,
+                "created_at": e.created_at.isoformat() if e.created_at else None,
+            }
+            for e in events
+        ]
+
+
+@app.post("/api/intraday/start")
+def intraday_start():
+    """Start the intraday paper trading evaluation loop."""
+    return intraday_engine.start()
+
+
+@app.post("/api/intraday/stop")
+def intraday_stop():
+    """Stop the intraday paper trading evaluation loop."""
+    return intraday_engine.stop()
+
+
+class SquareOffRequest(BaseModel):
+    symbol: Optional[str] = None
+
+
+@app.post("/api/intraday/squareoff")
+def intraday_square_off(payload: Optional[SquareOffRequest] = None):
+    """Manually square off one or all open intraday positions."""
+    sym = payload.symbol if payload else None
+    return intraday_engine.manual_square_off(symbol=sym)
+
+
+@app.get("/api/intraday/costs/calculator")
+def intraday_costs_calculator(
+    buy_price: float = Query(..., gt=0),
+    sell_price: float = Query(..., gt=0),
+    quantity: int = Query(..., gt=0),
+    slippage_pct: float = Query(0.0002, ge=0),
+):
+    """Calculate exact Indian cash equity intraday charges for arbitrary trade parameters."""
+    return calculate_intraday_costs(
+        buy_price=buy_price,
+        sell_price=sell_price,
+        quantity=quantity,
+        slippage_pct=slippage_pct,
+    )
+
+
+from app.research.signal_observer.api_routes import router as signal_observer_router
+
+app.include_router(signal_observer_router)
 
 
 # ----------------------------------------------------------------------
