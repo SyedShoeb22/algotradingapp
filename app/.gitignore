@@ -1,16 +1,59 @@
-# Logs
-logs
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Secrets & Keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# Logs, PIDs & Backups
+logs/
 *.log
+*.pid
+*.bak*
+*.backup
+*.dump
+*.tar.gz
+*.zip
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Node & Build Output
+node_modules/
+dist/
+dist-ssr/
+build/
 *.local
+
+# Database & Large Runtime Data
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.parquet
+data/*.db*
+data/OpenAPIScripMaster.json
+data/retention_status.json
+research_data/nifty50_*/
+research_data/phase5/*.json
+research_data/signal_observer/*.db*
+research_data/signal_observer/*.log
+research_data/signal_observer/*.pid
+research_data/signal_observer/backups/
 
 # Editor directories and files
 .vscode/*

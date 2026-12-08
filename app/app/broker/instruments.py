@@ -289,8 +289,11 @@ class InstrumentResolver:
 
         tick_size = 0.05
         try:
-            raw_tick = float(record.get("tick_size", 0.05))
-            if raw_tick > 0:
+            raw_tick = float(record.get("tick_size", 5.0))
+            if raw_tick >= 1.0:
+                # Angel One scrip master reports tick size in paise (e.g. 10.0 paise = Rs 0.10, 5.0 paise = Rs 0.05)
+                tick_size = round(raw_tick / 100.0, 4)
+            elif raw_tick > 0:
                 tick_size = round(raw_tick, 4)
         except (ValueError, TypeError):
             tick_size = 0.05

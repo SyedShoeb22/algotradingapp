@@ -29,7 +29,8 @@ export function CandidateUniverseTable() {
     )
   })
 
-  const connectedCount = candidates.filter((c) => c.live_subscription === 'Connected').length
+  const liveCount = candidates.filter((c) => c.live_subscription === 'LIVE_CONNECTED' || c.live_subscription === 'Connected').length
+  const staleCount = candidates.filter((c) => c.live_subscription === 'STALE').length
 
   return (
     <Card className="border-border bg-card p-5 shadow-sm">
@@ -50,10 +51,17 @@ export function CandidateUniverseTable() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <Radio className="h-3 w-3 animate-pulse" />
-              {connectedCount} / {candidates.length} Streaming Live
-            </span>
+            {liveCount > 0 ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <Radio className="h-3 w-3 animate-pulse" />
+                {liveCount} / {candidates.length} Streaming Live
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400">
+                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                {staleCount} / {candidates.length} Subscribed (Market Closed)
+              </span>
+            )}
             <div className="relative w-48 sm:w-64">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <Input
@@ -91,7 +99,6 @@ export function CandidateUniverseTable() {
               </TableHeader>
               <TableBody>
                 {filteredCandidates.map((c) => {
-                  const isConnected = c.live_subscription === 'Connected'
                   const hasPos = c.has_position && c.paper_position
                   const grossPnl = c.paper_pnl.gross_total
 
@@ -118,20 +125,34 @@ export function CandidateUniverseTable() {
 
                       {/* 2. LIVE subscription */}
                       <TableCell>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            isConnected
-                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : 'bg-destructive/15 text-destructive'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-destructive'
-                            }`}
-                          />
-                          {c.live_subscription}
-                        </span>
+                        {(() => {
+                          const isLive = c.live_subscription === 'LIVE_CONNECTED' || c.live_subscription === 'Connected'
+                          const isStale = c.live_subscription === 'STALE'
+                          let badgeBg = 'bg-destructive/15 text-destructive'
+                          let dotBg = 'bg-destructive'
+                          let label: string = c.live_subscription
+
+                          if (isLive) {
+                            badgeBg = 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            dotBg = 'bg-emerald-500 animate-pulse'
+                            label = 'Connected'
+                          } else if (isStale) {
+                            badgeBg = 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            dotBg = 'bg-amber-500'
+                            label = 'Stale'
+                          } else {
+                            badgeBg = 'bg-destructive/15 text-destructive'
+                            dotBg = 'bg-destructive'
+                            label = 'Disconnected'
+                          }
+
+                          return (
+                            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${badgeBg}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${dotBg}`} />
+                              {label}
+                            </span>
+                          )
+                        })()}
                       </TableCell>
 
                       {/* 3. LTP */}

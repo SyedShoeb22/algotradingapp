@@ -59,6 +59,11 @@ export default function Overview() {
           collector: {data?.collector.type ?? '—'}
           {data?.running ? (data.collector.connected ? ' · up' : ' · down') : ''}
         </StatusPill>
+        {data?.collector.status === 'STALE' && (
+          <StatusPill tone="amber">
+            Market Closed (Weekend)
+          </StatusPill>
+        )}
         {data?.running && (
           <span className="text-xs text-muted-foreground">
             uptime {formatClock(data.uptime_seconds)} · {data.collector.ticks_written.toLocaleString('en-IN')} ticks written

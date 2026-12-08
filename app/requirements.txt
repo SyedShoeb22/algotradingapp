@@ -1,10 +1,23 @@
+# Core Web / API
 fastapi>=0.110
 uvicorn[standard]>=0.29
+pydantic>=2.0
+httpx>=0.27
+
+# Database & Data Processing
 SQLAlchemy>=2.0
 pandas>=2.0
-python-dotenv>=1.0
-pyotp>=2.9
-requests>=2.31
+numpy>=2.0
+
+# Angel One SmartAPI & Live WebSocket
 smartapi-python>=1.4
+pyotp>=2.9
 websocket-client>=1.7
 websockets>=12.0
+requests>=2.31
+python-dotenv>=1.0
+logzero>=1.7
+pycryptodome>=3.20
+
+# Testing
+pytest>=8.0

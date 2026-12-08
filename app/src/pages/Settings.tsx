@@ -2,9 +2,9 @@ import { StatusPill } from '@/components/StatusPill'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { usePolling } from '@/hooks/usePolling'
-import { fetchConfig, startEngine, stopEngine } from '@/lib/api'
-import type { ConfigInfo } from '@/lib/types'
-import { CheckCircle2, KeyRound, Pause, Play, ShieldAlert, XCircle } from 'lucide-react'
+import { fetchConfig, fetchDatabaseMonitoring, startEngine, stopEngine, triggerRetentionCleanup } from '@/lib/api'
+import type { ConfigInfo, DatabaseMonitoringStats } from '@/lib/types'
+import { CheckCircle2, Database, HardDrive, KeyRound, Pause, Play, RefreshCw, ShieldAlert, Trash2, XCircle } from 'lucide-react'
 import { useState } from 'react'
 
 const CLI_COMMANDS = [
@@ -19,8 +19,12 @@ const CLI_COMMANDS = [
 
 export default function Settings() {
   const config = usePolling<ConfigInfo>(() => fetchConfig(), 5000)
+  const dbStats = usePolling<DatabaseMonitoringStats>(() => fetchDatabaseMonitoring(), 6000)
   const [busy, setBusy] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanupMessage, setCleanupMessage] = useState<string | null>(null)
   const data = config.data
+  const stats = dbStats.data
 
   const toggleEngine = async () => {
     setBusy(true)
@@ -30,6 +34,29 @@ export default function Settings() {
       await config.refresh()
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleCleanup = async () => {
+    setCleaning(true)
+    setCleanupMessage(null)
+    try {
+      const res = await triggerRetentionCleanup(7)
+      if (res.status === 'SUCCESS') {
+        setCleanupMessage(
+          `Successfully cleaned up ${res.deleted_rows.toLocaleString()} old ticks in ${res.duration_seconds}s. Remaining: ${res.remaining_ticks.toLocaleString()}.`,
+        )
+      } else if (res.status === 'BUSY') {
+        setCleanupMessage('Cleanup job already running in background.')
+      } else {
+        setCleanupMessage(`Cleanup finished: ${res.status} (${res.error ?? 'OK'})`)
+      }
+      await dbStats.refresh()
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setCleanupMessage(`Error: ${msg}`)
+    } finally {
+      setCleaning(false)
     }
   }
 
@@ -123,6 +150,132 @@ export default function Settings() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Database Storage Monitoring & Retention */}
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Database className="h-4 w-4 text-primary" aria-hidden />
+                Database Storage &amp; Retention Monitoring
+              </CardTitle>
+              <CardDescription className="mt-1">
+                Monitors SQLite database and WAL storage. Automatically purges raw market ticks older than 7 days daily.
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={cleaning}
+              onClick={handleCleanup}
+              className="min-h-9"
+            >
+              {cleaning ? (
+                <>
+                  <RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  Cleaning…
+                </>
+              ) : (
+                <>
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5 text-muted-foreground" />
+                  Run 7-Day Cleanup
+                </>
+              )}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {cleanupMessage && (
+            <div className="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-medium text-primary">
+              {cleanupMessage}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">DB File Size</span>
+              <p className="mt-1 font-mono text-lg font-semibold tabular">
+                {stats?.db_size_mb !== undefined ? `${stats.db_size_mb} MB` : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">WAL Size</span>
+              <p className="mt-1 font-mono text-lg font-semibold tabular">
+                {stats?.wal_size_mb !== undefined ? `${stats.wal_size_mb} MB` : '0.00 MB'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">Raw Market Ticks</span>
+              <p className="mt-1 font-mono text-lg font-semibold tabular">
+                {stats?.raw_market_tick_count !== undefined
+                  ? stats.raw_market_tick_count.toLocaleString('en-IN')
+                  : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">Completed Candles</span>
+              <p className="mt-1 font-mono text-lg font-semibold tabular">
+                {stats?.candle_count !== undefined ? stats.candle_count.toLocaleString('en-IN') : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">Live Candles</span>
+              <p className="mt-1 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400 tabular">
+                {stats?.live_candle_count !== undefined
+                  ? stats.live_candle_count.toLocaleString('en-IN')
+                  : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+              <span className="text-[11px] font-medium text-muted-foreground">Historical Candles</span>
+              <p className="mt-1 font-mono text-lg font-semibold text-muted-foreground tabular">
+                {stats?.historical_candle_count !== undefined
+                  ? stats.historical_candle_count.toLocaleString('en-IN')
+                  : '—'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <div className="rounded-md border border-border/50 bg-muted/10 p-3 space-y-1">
+              <div className="flex items-center gap-2 font-medium text-foreground">
+                <HardDrive className="h-3.5 w-3.5 text-primary" />
+                <span>Tick Timestamp Range</span>
+              </div>
+              <p className="font-mono text-muted-foreground text-[11px]">
+                Oldest: {stats?.oldest_tick_timestamp ?? 'None'}<br />
+                Newest: {stats?.newest_tick_timestamp ?? 'None'}
+              </p>
+            </div>
+
+            <div className="rounded-md border border-border/50 bg-muted/10 p-3 space-y-1">
+              <div className="flex items-center gap-2 font-medium text-foreground">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Last Retention Cleanup</span>
+              </div>
+              {stats?.last_cleanup ? (
+                <p className="font-mono text-muted-foreground text-[11px]">
+                  {stats.last_cleanup.timestamp?.slice(0, 19).replace('T', ' ')} UTC ·{' '}
+                  {stats.last_cleanup.deleted_rows.toLocaleString('en-IN')} deleted in{' '}
+                  {stats.last_cleanup.duration_seconds}s
+                </p>
+              ) : (
+                <p className="text-muted-foreground text-[11px]">Scheduled once daily (every 24 hours)</p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-md bg-secondary/40 p-3 text-xs text-muted-foreground space-y-1">
+            <p className="font-medium text-foreground">Data Preservation Policy</p>
+            <p>
+              Paper trades ({stats?.paper_trade_count ?? 0}), open positions ({stats?.open_position_count ?? 0}),
+              completed candles ({stats?.candle_count ?? 0}), paper accounts, and candidate universes are permanently preserved
+              and never deleted by retention cleanup.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="border-border bg-card">
         <CardHeader>

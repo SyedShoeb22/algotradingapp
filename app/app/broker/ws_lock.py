@@ -1,8 +1,7 @@
 """Shared Linux process-level lock for Angel One WebSocket connections.
 
-Ensures mutual exclusion across multiple processes and projects:
-- algotradingapp
-- nse_trading_app
+Ensures mutual exclusion across multiple processes in the consolidated
+nse_trading_app (dashboard, candidate runner, standalone collector, diagnostics).
 
 Angel One permits only ONE active WebSocket connection per API key/client account.
 Simultaneous connections result in HTTP 429: Connection Limit Exceeded.

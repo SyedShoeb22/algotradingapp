@@ -1,20 +1,65 @@
 # Python
 venv/
+.venv/
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
 
-# Secrets
+# Secrets & Keys
 .env
 .env.*
-
-# Keep example configuration
 !.env.example
+*.pem
+*.key
+*.crt
+*.p12
 
-# Database
-data/*.db
+# SQLite Databases, WAL, SHM, Dumps, and Backups
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.bak
+*.bak*
+*.backup
+*.dump
+data/*.db*
+app/data/*.db*
+app/data/OpenAPIScripMaster.json
+app/data/retention_status.json
+legacy_v1/
+backup_*/
+backups/
+*.tar.gz
+*.zip
 
-# Logs
+# Market Data Datasets
+*.parquet
+app/research_data/nifty50_*/
+app/research_data/phase5/*.json
+
+# Signal Observer Runtime Files (preserve *.md reports)
+app/research_data/signal_observer/*.db*
+app/research_data/signal_observer/*.log
+app/research_data/signal_observer/*.pid
+app/research_data/signal_observer/backups/
+
+# Logs, PIDs & Temp
 logs/
+*.log
+*.pid
+*.tmp
+tmp/
 
 # IDE
 .vscode/
+.idea/
+
+# Node & Build Output
+node_modules/
+dist/
+dist-ssr/
+build/
